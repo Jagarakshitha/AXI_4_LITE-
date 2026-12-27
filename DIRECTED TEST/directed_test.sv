@@ -1,7 +1,3 @@
-// we have changed the test case from random to directed ones with write after read and the results were verified as well
-
-
-
 `include "axi_interface.sv"
 `include "uvm_macros.svh"
 import uvm_pkg::*;
@@ -147,8 +143,10 @@ endfunction
 
   forever begin
     seq_item_port.get_next_item(req);
-
-    // Keep your existing write transaction logic here
+`uvm_info("WRITE_REQUEST",
+  $sformatf("WRITE REQUEST: Address=0x%08h, Data=0x%08h, WSTRB=%04b, AWPROT=%03b",
+            req.awaddr, req.wdata, req.wstrb, req.awprot),
+  UVM_LOW)
 
       fork
         // Write Address Channel
@@ -258,7 +256,11 @@ endfunction
   forever begin
     seq_item_port.get_next_item(req);
 
-    // Keep your existing read transaction logic here
+    `uvm_info("READ_REQUEST",
+  $sformatf("READ REQUEST: Address=0x%08h, ARPROT=%03b",
+            req.araddr, req.arprot),
+  UVM_LOW)
+    
       // Read Address Channel
     @(vif.master_cb);
 
@@ -296,71 +298,6 @@ req.rresp = vif.master_cb.RRESP;
 
 endclass
     
-
-//--------------------------------------------------
-// 5. READ SEQUENCE 
-//--------------------------------------------------
-
-class axi_directed_read_sequence extends uvm_sequence #(axi_read_item);
-
-  `uvm_object_utils(axi_directed_read_sequence)
-
-  function new(string name = "axi_directed_read_sequence");
-    super.new(name);
-  endfunction
-
-  task body();
-    axi_read_item rd;
-
-    rd = axi_read_item::type_id::create("rd");
-
-    start_item(rd);
-
-    rd.araddr = 32'h08;
-    rd.arprot = 3'b000;
-
-    finish_item(rd);
-
-    if (rd.rdata == 32'hA6012A97)
-      `uvm_info("DIRECTED", "PASS: Read data matches written data", UVM_LOW)
-    else
-      `uvm_error("DIRECTED",
-        $sformatf("FAIL: Expected=A6012A97, Actual=%0h", rd.rdata))
-
-  endtask
-
-endclass
-
-
-//--------------------------------------------------
-// 6. WRITE SEQUENCE 
-//--------------------------------------------------
-
-class axi_directed_write_sequence extends uvm_sequence #(axi_write_item);
-
-  `uvm_object_utils(axi_directed_write_sequence)
-
-  function new(string name = "axi_directed_write_sequence");
-    super.new(name);
-  endfunction
-
-  task body();
-    axi_write_item wr;
-
-    wr = axi_write_item::type_id::create("wr");
-
-    start_item(wr);
-
-    wr.awaddr = 32'h08;
-    wr.awprot = 3'b000;
-    wr.wdata  = 32'hA6012A97;
-    wr.wstrb  = 4'b1111;
-
-    finish_item(wr);
-  endtask
-
-endclass
-
 //--------------------------------------------------
 // 7. VIRTUAL SEQUENCER
 //--------------------------------------------------
@@ -379,34 +316,411 @@ class axi_virtual_sequencer extends uvm_sequencer;
 
 endclass
 
-//--------------------------------------------------
-// 8. VIRTUAL SEQUENCE
-//--------------------------------------------------
+    
 
 
-class axi_directed_sequence extends uvm_sequence;
+////////////////////////////////////////////////////////
+// DIRECTED TEST 1: READ AFTER WRITE
+////////////////////////////////////////////////////////
 
-  `uvm_object_utils(axi_directed_sequence)
+class test_read_after_write extends uvm_sequence;
+
+  `uvm_object_utils(test_read_after_write)
   `uvm_declare_p_sequencer(axi_virtual_sequencer)
 
-  function new(string name = "axi_directed_sequence");
+  function new(string name = "test_read_after_write");
     super.new(name);
   endfunction
 
   task body();
 
-    axi_directed_write_sequence wr_seq;
-    axi_directed_read_sequence rd_seq;
+    axi_write_item wr;
+    axi_read_item rd;
 
-    wr_seq = axi_directed_write_sequence::type_id::create("wr_seq");
-    rd_seq = axi_directed_read_sequence::type_id::create("rd_seq");
+    wr = axi_write_item::type_id::create("wr");
 
-    wr_seq.start(p_sequencer.write_seqr);
-    rd_seq.start(p_sequencer.read_seqr);
+    start_item(wr, -1, p_sequencer.write_seqr);
+
+    wr.awaddr = 32'h08;
+    wr.awprot = 0;
+    wr.wdata  = 32'hA6012A97;
+    wr.wstrb  = 4'b1111;
+
+    finish_item(wr);
+
+    if (wr.bresp != 2'b00)
+      `uvm_error("TEST1", "Write response was not OKAY")
+
+    rd = axi_read_item::type_id::create("rd");
+
+    start_item(rd, -1, p_sequencer.read_seqr);
+
+    rd.araddr = 32'h08;
+    rd.arprot = 0;
+
+    finish_item(rd);
+
+    if (rd.rdata == 32'hA6012A97 && rd.rresp == 2'b00)
+      `uvm_info("TEST1", "PASS: Read after write", UVM_LOW)
+    else
+      `uvm_error("TEST1",
+        $sformatf("FAIL: Expected=A6012A97 Actual=%0h", rd.rdata))
 
   endtask
 
 endclass
+
+
+////////////////////////////////////////////////////////
+// DIRECTED TEST 2: ALL WRITABLE REGISTERS
+////////////////////////////////////////////////////////
+
+class test_writable_registers extends uvm_sequence;
+
+  `uvm_object_utils(test_writable_registers)
+  `uvm_declare_p_sequencer(axi_virtual_sequencer)
+
+  function new(string name = "test_writable_registers");
+    super.new(name);
+  endfunction
+
+  task body();
+
+    axi_write_item wr;
+    axi_read_item rd;
+
+    bit [31:0] addresses[3] = '{32'h00, 32'h08, 32'h0C};
+    bit [31:0] values[3] = '{32'h12345678, 32'hABCDEF12, 32'h87654321};
+
+    for (int i = 0; i < 3; i++) begin
+
+      wr = axi_write_item::type_id::create("wr");
+
+      start_item(wr, -1, p_sequencer.write_seqr);
+
+      wr.awaddr = addresses[i];
+      wr.awprot = 0;
+      wr.wdata  = values[i];
+      wr.wstrb  = 4'b1111;
+
+      finish_item(wr);
+
+      rd = axi_read_item::type_id::create("rd");
+
+      start_item(rd, -1, p_sequencer.read_seqr);
+
+      rd.araddr = addresses[i];
+      rd.arprot = 0;
+
+      finish_item(rd);
+
+      if (rd.rdata == values[i] && rd.rresp == 2'b00)
+        `uvm_info("TEST2",
+          $sformatf("PASS: Address=%0h Data=%0h",
+                    addresses[i], rd.rdata), UVM_LOW)
+      else
+        `uvm_error("TEST2",
+          $sformatf("FAIL: Address=%0h Expected=%0h Actual=%0h",
+                    addresses[i], values[i], rd.rdata))
+
+    end
+
+  endtask
+
+endclass
+
+
+////////////////////////////////////////////////////////
+// DIRECTED TEST 3: STATUS REGISTER IS READ ONLY
+////////////////////////////////////////////////////////
+
+class test_status_register extends uvm_sequence;
+
+  `uvm_object_utils(test_status_register)
+  `uvm_declare_p_sequencer(axi_virtual_sequencer)
+
+  function new(string name = "test_status_register");
+    super.new(name);
+  endfunction
+
+  task body();
+
+    axi_write_item wr;
+    axi_read_item rd;
+
+    // Read initial STATUS value
+    rd = axi_read_item::type_id::create("rd_before");
+
+    start_item(rd, -1, p_sequencer.read_seqr);
+    rd.araddr = 32'h04;
+    rd.arprot = 0;
+    finish_item(rd);
+
+    // Attempt to write STATUS
+    wr = axi_write_item::type_id::create("wr");
+
+    start_item(wr, -1, p_sequencer.write_seqr);
+    wr.awaddr = 32'h04;
+    wr.awprot = 0;
+    wr.wdata  = 32'hDEADBEEF;
+    wr.wstrb  = 4'b1111;
+    finish_item(wr);
+
+    // Read STATUS again
+    rd = axi_read_item::type_id::create("rd_after");
+
+    start_item(rd, -1, p_sequencer.read_seqr);
+    rd.araddr = 32'h04;
+    rd.arprot = 0;
+    finish_item(rd);
+
+    if (rd.rdata == 32'h00000000 && wr.bresp == 2'b00)
+      `uvm_info("TEST3", "PASS: STATUS write ignored", UVM_LOW)
+    else
+      `uvm_error("TEST3",
+        $sformatf("FAIL: STATUS=%0h BRESP=%0b",
+                  rd.rdata, wr.bresp))
+
+  endtask
+
+endclass
+
+
+////////////////////////////////////////////////////////
+// DIRECTED TEST 4: INVALID ADDRESS ACCESS
+////////////////////////////////////////////////////////
+
+class test_invalid_address extends uvm_sequence;
+
+  `uvm_object_utils(test_invalid_address)
+  `uvm_declare_p_sequencer(axi_virtual_sequencer)
+
+  function new(string name = "test_invalid_address");
+    super.new(name);
+  endfunction
+
+  task body();
+
+    axi_write_item wr;
+    axi_read_item rd;
+
+    // Invalid write
+    wr = axi_write_item::type_id::create("wr");
+
+    start_item(wr, -1, p_sequencer.write_seqr);
+
+    wr.awaddr = 32'h10;
+    wr.awprot = 0;
+    wr.wdata  = 32'hDEADBEEF;
+    wr.wstrb  = 4'b1111;
+
+    finish_item(wr);
+
+    // Invalid read
+    rd = axi_read_item::type_id::create("rd");
+
+    start_item(rd, -1, p_sequencer.read_seqr);
+
+    rd.araddr = 32'h10;
+    rd.arprot = 0;
+
+    finish_item(rd);
+
+    if (wr.bresp == 2'b00 &&
+        rd.rdata == 32'h00000000 &&
+        rd.rresp == 2'b00)
+
+      `uvm_info("TEST4", "PASS: Invalid address handling", UVM_LOW)
+
+    else
+      `uvm_error("TEST4",
+        $sformatf("FAIL: BRESP=%0b RDATA=%0h RRESP=%0b",
+                  wr.bresp, rd.rdata, rd.rresp))
+
+  endtask
+
+endclass
+
+
+////////////////////////////////////////////////////////
+// DIRECTED TEST 5: PARTIAL WRITE USING WSTRB
+////////////////////////////////////////////////////////
+
+class test_partial_write extends uvm_sequence;
+
+  `uvm_object_utils(test_partial_write)
+  `uvm_declare_p_sequencer(axi_virtual_sequencer)
+
+  function new(string name = "test_partial_write");
+    super.new(name);
+  endfunction
+
+  task body();
+
+    axi_write_item wr;
+    axi_read_item rd;
+
+    // Initial full write
+    wr = axi_write_item::type_id::create("wr_initial");
+
+    start_item(wr, -1, p_sequencer.write_seqr);
+    wr.awaddr = 32'h08;
+    wr.awprot = 0;
+    wr.wdata  = 32'h11223344;
+    wr.wstrb  = 4'b1111;
+    finish_item(wr);
+
+    // Update byte 0 and byte 2 only
+    wr = axi_write_item::type_id::create("wr_partial");
+
+    start_item(wr, -1, p_sequencer.write_seqr);
+    wr.awaddr = 32'h08;
+    wr.awprot = 0;
+    wr.wdata  = 32'hAABBCCDD;
+    wr.wstrb  = 4'b0101;
+    finish_item(wr);
+
+    // Read back
+    rd = axi_read_item::type_id::create("rd");
+
+    start_item(rd, -1, p_sequencer.read_seqr);
+    rd.araddr = 32'h08;
+    rd.arprot = 0;
+    finish_item(rd);
+
+    // Expected: 11BB33DD
+    if (rd.rdata == 32'h11BB33DD)
+      `uvm_info("TEST5", "PASS: Partial write", UVM_LOW)
+    else
+      `uvm_error("TEST5",
+        $sformatf("FAIL: Expected=11BB33DD Actual=%0h",
+                  rd.rdata))
+
+  endtask
+
+endclass
+
+
+////////////////////////////////////////////////////////
+// DIRECTED TEST 6: BACK-TO-BACK TRANSACTIONS
+////////////////////////////////////////////////////////
+
+class test_back_to_back extends uvm_sequence;
+
+  `uvm_object_utils(test_back_to_back)
+  `uvm_declare_p_sequencer(axi_virtual_sequencer)
+
+  function new(string name = "test_back_to_back");
+    super.new(name);
+  endfunction
+
+  task body();
+
+    axi_write_item wr;
+    axi_read_item rd;
+
+    for (int i = 0; i < 3; i++) begin
+
+      wr = axi_write_item::type_id::create("wr");
+
+      start_item(wr, -1, p_sequencer.write_seqr);
+
+      wr.awaddr = 32'h08;
+      wr.awprot = 0;
+      wr.wdata  = 32'h10000000 + i;
+      wr.wstrb  = 4'b1111;
+
+      finish_item(wr);
+
+      rd = axi_read_item::type_id::create("rd");
+
+      start_item(rd, -1, p_sequencer.read_seqr);
+
+      rd.araddr = 32'h08;
+      rd.arprot = 0;
+
+      finish_item(rd);
+
+      if (rd.rdata == (32'h10000000 + i))
+        `uvm_info("TEST6",
+          $sformatf("PASS: Transaction %0d", i+1), UVM_LOW)
+      else
+        `uvm_error("TEST6",
+          $sformatf("FAIL: Transaction %0d", i+1))
+
+    end
+
+  endtask
+
+endclass
+ 
+        
+        
+////////////////////////////////////////////////////////
+// MAIN DIRECTED TEST SUITE
+////////////////////////////////////////////////////////
+
+class axi_directed_test_suite extends uvm_sequence;
+
+  `uvm_object_utils(axi_directed_test_suite)
+  `uvm_declare_p_sequencer(axi_virtual_sequencer)
+
+  function new(string name = "axi_directed_test_suite");
+    super.new(name);
+  endfunction
+
+  task body();
+
+    test_read_after_write test1;
+    test_writable_registers test2;
+    test_status_register test3;
+    test_invalid_address test4;
+    test_partial_write test5;
+    test_back_to_back test6;
+
+    `uvm_info("TEST_SUITE",
+      "========== AXI4-LITE VERIFICATION START ==========",
+      UVM_NONE)
+
+    // TEST 1
+    `uvm_info("TEST_SUITE", "TEST 1: READ AFTER WRITE", UVM_NONE)
+    test1 = test_read_after_write::type_id::create("test1");
+    test1.start(p_sequencer);
+    
+    // TEST 2
+    `uvm_info("TEST_SUITE", "TEST 2: WRITABLE REGISTERS", UVM_NONE)
+    test2 = test_writable_registers::type_id::create("test2");
+    test2.start(p_sequencer);
+
+    // TEST 3
+    `uvm_info("TEST_SUITE", "TEST 3: STATUS REGISTER", UVM_NONE)
+    test3 = test_status_register::type_id::create("test3");
+    test3.start(p_sequencer);
+
+    // TEST 4
+    `uvm_info("TEST_SUITE", "TEST 4: INVALID ADDRESS", UVM_NONE)
+    test4 = test_invalid_address::type_id::create("test4");
+    test4.start(p_sequencer);
+
+    // TEST 5
+    `uvm_info("TEST_SUITE", "TEST 5: PARTIAL WRITE", UVM_NONE)
+    test5 = test_partial_write::type_id::create("test5");
+    test5.start(p_sequencer);
+
+    // TEST 6
+    `uvm_info("TEST_SUITE", "TEST 6: BACK-TO-BACK TRANSACTIONS", UVM_NONE)
+    test6 = test_back_to_back::type_id::create("test6");
+    test6.start(p_sequencer);
+
+    `uvm_info("TEST_SUITE",
+      "========== AXI4-LITE VERIFICATION COMPLETE ==========",
+      UVM_NONE)
+
+  endtask
+
+endclass
+
+
 
 //--------------------------------------------------
 // 9. ENVIRONMENT
@@ -464,34 +778,32 @@ class axi_test extends uvm_test;
 
   `uvm_component_utils(axi_test)
 
-  axi_env env;
+axi_env env;
+  axi_directed_test_suite test_suite;
 
-  axi_directed_sequence v_seq;
-
-  function new(string name = "axi_test",
+function new(string name = "axi_test",
                uvm_component parent = null);
     super.new(name, parent);
   endfunction
 
-  function void build_phase(uvm_phase phase);
-
+function void build_phase(uvm_phase phase);
     super.build_phase(phase);
 
-    env = axi_env::type_id::create("env", this);
-
+env = axi_env::type_id::create("env", this);
   endfunction
 
   task run_phase(uvm_phase phase);
 
-  phase.raise_objection(this);
+    phase.raise_objection(this);
 
-  v_seq = axi_directed_sequence::type_id::create("v_seq");
+test_suite =
+      axi_directed_test_suite::type_id::create("test_suite");
 
-  v_seq.start(env.vseqr);
+    test_suite.start(env.vseqr);
 
-  phase.drop_objection(this);
+    phase.drop_objection(this);
 
-endtask
+  endtask
 
 endclass
 
